@@ -1,0 +1,11 @@
+numpy
+pandas
+xarray
+zarr>=2.18,<3
+s3fs
+dask[array]
+netCDF4
+pyarrow
+PyYAML
+torch
+pytest
