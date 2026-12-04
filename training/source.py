@@ -15,13 +15,13 @@ def open_forecast(path, cfg):
         import s3fs
         fs = s3fs.S3FileSystem(anon=True, client_kwargs={"endpoint_url": cfg["endpoint"]})
         path = fs.get_mapper(path)
-    ds = xr.open_zarr(path, consolidated=None, chunks=None)
+    ds = xr.open_zarr(path, consolidated=None, chunks={})
     try:
         uv = ds[["uo", "vo"]]
         if "depth" in uv.dims:
             depths = np.asarray(uv.depth.values)
             idx = int(np.argmin(abs(depths - cfg["depth_m"])))
-            if abs(depths[idx] - cfg["depth_m"]) > cfg["depth_tolerance_m"]:
+            if cfg.get("depth_method") != "nearest" and abs(depths[idx] - cfg["depth_m"]) > cfg["depth_tolerance_m"]:
                 raise ValueError("No matching depth")
             uv = uv.isel(depth=idx)
         else:
@@ -34,7 +34,9 @@ def open_forecast(path, cfg):
                 raise ValueError("Unexpected velocity dimensions")
             if uv[name].attrs.get("units") not in ("m/s", "m s-1", "m s**-1", "m s^-1"):
                 raise ValueError("Verify velocity units (expected m/s)")
-        uv = uv.sortby("latitude").sortby("longitude").sortby("time")
+        for dim in ("latitude", "longitude", "time"):
+            if not uv.indexes[dim].is_monotonic_increasing:
+                uv = uv.sortby(dim)
         uv.set_close(ds.close)
         return uv
     except Exception:
@@ -54,11 +56,11 @@ def patch(ds, start, lon, lat, cfg):
     if ii.min()<0 or ii.max()>=len(xs) or jj.min()<0 or jj.max()>=len(ys):
         raise ValueError("Patch crosses grid boundary")
     times = pd.date_range(start, periods=cfg["input_days"], freq="D")
-    sub = ds.isel(longitude=ii, latitude=jj)
+    sub = ds.isel(longitude=slice(ii[0], ii[-1]+1), latitude=slice(jj[0], jj[-1]+1))
     # Explicit interpolation only within available forecast times.
     if times[0] < pd.Timestamp(ds.time.values[0]) or times[-1] > pd.Timestamp(ds.time.values[-1]):
         raise ValueError("Input time outside forecast")
-    sub = sub.interp(time=times)
+    sub = sub.sel(time=times) if times.isin(ds.time.values).all() else sub.interp(time=times)
     uv = np.stack([sub[k].transpose("time","latitude","longitude").values
                    for k in ("uo","vo")], axis=1).astype("float32")
     mask = np.isfinite(uv).all(axis=(0,1))
