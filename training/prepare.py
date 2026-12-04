@@ -22,16 +22,22 @@ def prepare(cfg):
         tr[col]=pd.to_datetime(tr[col])
     tr=tr[tr.scheme==d["scheme"]].merge(cycles,on="cycle",validate="many_to_one")
     tr=tr[tr.split!="buffer"]
+    if d.get("pilot_cycles_per_split"):
+        keep=cycles[cycles.split!="buffer"].groupby("split").head(d["pilot_cycles_per_split"]).cycle
+        tr=tr[tr.cycle.isin(keep)]
     # Remove drifter IDs spanning splits (IDs must be stable across cycles).
     shared=tr.groupby("particle_id").split.nunique()
     tr=tr[~tr.particle_id.isin(shared[shared>1].index)]
     out=Path(d["cache"])
-    out.mkdir(parents=True,exist_ok=True)
+    out.mkdir(parents=True,exist_ok=False)
     rows=[]
     rejects=[]
     for cycle,group in tr.groupby("cycle"):
         with open_forecast(group.store.iloc[0],s) as ds:
+            accepted=0
             for pid,g in group.groupby("particle_id"):
+                if d.get("max_particles_per_cycle") and accepted>=d["max_particles_per_cycle"]:
+                    break
                 try:
                     g=g.sort_values("time")
                     start=g.time.iloc[0]
@@ -58,6 +64,7 @@ def prepare(cfg):
                     path=out/f"{len(rows):08d}.npz"
                     np.savez_compressed(path,uv=uv,mask=mask,grid=grid,initial=initial,target=target)
                     rows.append(dict(path=str(path),split=g.split.dropna().iloc[0],cycle=cycle,particle_id=pid))
+                    accepted+=1
                 except ValueError as exc:
                     rejects.append(dict(cycle=cycle,particle_id=pid,reason=str(exc)))
     pd.DataFrame(rejects,columns=["cycle","particle_id","reason"]).to_csv(out/"rejected.csv",index=False)
