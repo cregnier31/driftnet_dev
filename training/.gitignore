@@ -1,0 +1,5 @@
+cache/
+runs/
+cycles.csv
+trajectories.parquet
+__pycache__/
