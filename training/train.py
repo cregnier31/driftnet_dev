@@ -54,7 +54,7 @@ def epoch(model,loader,device,opt=None):
 def main(cfg):
     t=cfg["training"]
     torch.manual_seed(t["seed"])
-    device=torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device=torch.device(t.get("device", "cpu"))
     index=pd.read_csv(Path(cfg["data"]["cache"])/"index.csv")
     train=index[index.split=="train"]
     mean,std=stats(train)
