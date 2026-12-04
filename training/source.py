@@ -1,0 +1,71 @@
+"""GLO12 regular-grid forecast access; never combine forecast cycles."""
+import numpy as np
+import pandas as pd
+import xarray as xr
+
+def discover(cfg):
+    import s3fs
+    fs = s3fs.S3FileSystem(anon=True, client_kwargs={"endpoint_url": cfg["endpoint"]})
+    paths = fs.find(cfg["prefix"], withdirs=True)
+    return sorted({"s3://" + p.split(".zarr")[0] + ".zarr"
+                   for p in paths if ".zarr" in p})
+
+def open_forecast(path, cfg):
+    if path.startswith("s3://"):
+        import s3fs
+        fs = s3fs.S3FileSystem(anon=True, client_kwargs={"endpoint_url": cfg["endpoint"]})
+        path = fs.get_mapper(path)
+    ds = xr.open_zarr(path, consolidated=None, chunks=None)
+    try:
+        uv = ds[["uo", "vo"]]
+        if "depth" in uv.dims:
+            depths = np.asarray(uv.depth.values)
+            idx = int(np.argmin(abs(depths - cfg["depth_m"])))
+            if abs(depths[idx] - cfg["depth_m"]) > cfg["depth_tolerance_m"]:
+                raise ValueError("No matching depth")
+            uv = uv.isel(depth=idx)
+        else:
+            raise ValueError("Depth absent: verify source depth before training")
+        for name in ("latitude", "longitude", "time"):
+            if uv[name].ndim != 1:
+                raise ValueError("Expected regular grid and one-dimensional time")
+        for name in ("uo", "vo"):
+            if set(uv[name].dims) != {"time", "latitude", "longitude"}:
+                raise ValueError("Unexpected velocity dimensions")
+            if uv[name].attrs.get("units") not in ("m/s", "m s-1", "m s**-1", "m s^-1"):
+                raise ValueError("Verify velocity units (expected m/s)")
+        uv = uv.sortby("latitude").sortby("longitude").sortby("time")
+        uv.set_close(ds.close)
+        return uv
+    except Exception:
+        ds.close()
+        raise
+
+def patch(ds, start, lon, lat, cfg):
+    n = cfg["patch_size"]
+    xs = np.asarray(ds.longitude.values)
+    ys = np.asarray(ds.latitude.values)
+    dx = (xs - lon + 180) % 360 - 180
+    i = int(np.argmin(abs(dx)))
+    j = int(np.argmin(abs(ys-lat)))
+    ii = np.arange(i-n//2, i-n//2+n)
+    jj = np.arange(j-n//2, j-n//2+n)
+    # First regional experiment: reject boundaries, no periodic wrapping.
+    if ii.min()<0 or ii.max()>=len(xs) or jj.min()<0 or jj.max()>=len(ys):
+        raise ValueError("Patch crosses grid boundary")
+    times = pd.date_range(start, periods=cfg["input_days"], freq="D")
+    sub = ds.isel(longitude=ii, latitude=jj)
+    # Explicit interpolation only within available forecast times.
+    if times[0] < pd.Timestamp(ds.time.values[0]) or times[-1] > pd.Timestamp(ds.time.values[-1]):
+        raise ValueError("Input time outside forecast")
+    sub = sub.interp(time=times)
+    uv = np.stack([sub[k].transpose("time","latitude","longitude").values
+                   for k in ("uo","vo")], axis=1).astype("float32")
+    mask = np.isfinite(uv).all(axis=(0,1))
+    if not mask.any() or not mask[n//2,n//2]:
+        raise ValueError("Initial cell not wet")
+    # Local tangent-plane coordinates in km.
+    gx, gy = np.meshgrid(dx[ii]*111.195*np.cos(np.deg2rad(lat)), (ys[jj]-lat)*111.195)
+    grid = np.stack([gx,gy]).astype("float32")
+    initial = np.exp(-0.5*(gx**2+gy**2)/10**2).astype("float32")
+    return np.where(mask[None,None],uv,0), mask, grid, initial
