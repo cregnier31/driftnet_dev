@@ -17,6 +17,12 @@ def prepare(cfg):
     if a<1 or b-a<2 or n-b<2:
         raise ValueError("Need more cycles for buffered splits")
     cycles["split"]=["train" if i<a else "val" if a<i<b else "test" if i>b else "buffer" for i in range(n)]
+    if d.get("reference_manifest"):
+        ref=pd.read_csv(d["reference_manifest"],parse_dates=["cycle"]).sort_values("cycle").reset_index(drop=True)
+        a,b=int(len(ref)*.7),int(len(ref)*.85)
+        # Preserve GLO12 partitions; require identical cycle dates for regular systems.
+        mapping=dict(zip(ref.cycle,["train" if i<a else "val" if a<i<b else "test" if i>b else "buffer" for i in range(len(ref))]))
+        cycles["split"]=cycles.cycle.map(mapping).fillna("buffer")
     tr=pd.read_parquet(d["trajectories"])
     for col in ("cycle","time"):
         tr[col]=pd.to_datetime(tr[col])
@@ -56,7 +62,9 @@ def prepare(cfg):
                     lon,lat=g.lon.to_numpy(),g.lat.to_numpy()
                     if not np.isfinite([lon,lat]).all():
                         raise ValueError("Incomplete trajectory")
-                    if times[-1]>pd.Timestamp(ds.time.values[-1]):
+                    if start != pd.Timestamp(ds.time.values[0]):
+                        raise ValueError("Release does not match first forecast timestamp")
+                    if times[-1]>pd.Timestamp(ds.time.values[-1])+pd.Timedelta(hours=s.get("target_extension_hours",0)):
                         raise ValueError("Target outside forecast")
                     x0,y0=lon[0],lat[0]
                     x0=(x0+180)%360-180
