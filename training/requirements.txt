@@ -10,3 +10,4 @@ PyYAML
 torch
 pytest
 matplotlib
+scipy
