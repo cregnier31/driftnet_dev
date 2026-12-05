@@ -33,7 +33,13 @@ def prepare(cfg):
     rows=[]
     rejects=[]
     for cycle,group in tr.groupby("cycle"):
+        print(f"Preparing {cycle.date()} ({group.split.iloc[0]}), {group.particle_id.nunique()} candidates", flush=True)
         with open_forecast(group.store.iloc[0],s) as ds:
+            if d.get("preload_region", False):
+                west,east,south,north=d["region"]
+                margin=s["patch_size"] / 2 * max(float(np.max(np.diff(ds.longitude.values))),float(np.max(np.diff(ds.latitude.values)))) + 0.2
+                ds=ds.sel(longitude=slice(west-margin,east+margin),latitude=slice(south-margin,north+margin)).load()
+
             accepted=0
             for pid,g in group.groupby("particle_id"):
                 if d.get("max_particles_per_cycle") and accepted>=d["max_particles_per_cycle"]:
@@ -67,6 +73,7 @@ def prepare(cfg):
                     accepted+=1
                 except ValueError as exc:
                     rejects.append(dict(cycle=cycle,particle_id=pid,reason=str(exc)))
+        print(f"Finished {cycle.date()}: {accepted} accepted; {len(rows)} total", flush=True)
     pd.DataFrame(rejects,columns=["cycle","particle_id","reason"]).to_csv(out/"rejected.csv",index=False)
     index=pd.DataFrame(rows,columns=["path","split","cycle","particle_id"])
     index.to_csv(out/"index.csv",index=False)
