@@ -1,0 +1,25 @@
+source:
+  endpoint: https://s3.waw3-1.cloudferro.com
+  prefix: oceanbench-bucket/public/GLO12
+  depth_m: 15
+  depth_method: nearest
+  allow_missing_velocity_units: true
+  depth_tolerance_m: 5
+  patch_size: 64
+  input_days: 9
+  steps: 36
+  step_hours: 6
+data:
+  manifest: training/cycles.csv
+  trajectories: training/trajectories.parquet
+  cache: training/cache_annual_cpu
+  scheme: AdvectionRK4
+  region: [-80, -10, 20, 60]
+training:
+  device: cpu
+  output: training/runs/glo12_annual_cpu
+  seed: 42
+  batch_size: 4
+  hidden: 8
+  epochs: 50
+  lr: 0.001
