@@ -15,7 +15,10 @@ def convert(manifest, output, release_hour, scheme):
         df = pd.read_parquet(row.trajectory, columns=["t","x","y","particle_id"])
         count = 0
         for pid, g in df.groupby("particle_id"):
-            g = g[g.t.between(0, 777600)].sort_values("t")
+            # Retain exact six-hour samples from hourly or six-hour output.
+            t = g.t.to_numpy(dtype=float)
+            keep = np.isfinite(t) & (np.abs(t - np.rint(t / 21600) * 21600) <= 1)
+            g = g.loc[keep & (t >= -1) & (t <= 777601)].sort_values("t")
             if len(g) != 37 or not np.allclose(g.t, expected, rtol=0, atol=1):
                 continue
             if not np.isfinite(g[["x","y"]].to_numpy()).all():
