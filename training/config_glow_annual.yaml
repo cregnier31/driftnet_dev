@@ -1,0 +1,29 @@
+source:
+  endpoint: https://s3.waw3-1.cloudferro.com
+  prefix: oceanbench-bucket/dev/ml-forecast-outputs/glowcascade_v5_ring
+  depth_m: 15
+  depth_method: nearest
+  depth_tolerance_m: 5
+  allow_missing_velocity_units: true
+  common_grid: true
+  target_extension_hours: 24
+  patch_size: 64
+  input_days: 9
+  steps: 36
+  step_hours: 6
+data:
+  manifest: training/manifests/glow_paired.csv
+  reference_manifest: training/manifests/glo12_paired.csv
+  trajectories: training/manifests/glow_trajectories.parquet
+  cache: training/cache_glow_annual
+  scheme: AdvectionRK4
+  region: [-80, -10, 20, 60]
+  preload_region: true
+training:
+  device: cpu
+  output: training/runs/glow_annual
+  seed: 42
+  batch_size: 4
+  hidden: 8
+  epochs: 30
+  lr: 0.0003
