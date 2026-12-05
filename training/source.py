@@ -20,6 +20,7 @@ def open_forecast(path, cfg):
     ds = xr.open_zarr(path, consolidated=None, chunks={})
     try:
         uv = ds[["uo", "vo"]]
+        uv = uv.rename({k:v for k,v in {"lat":"latitude","lon":"longitude"}.items() if k in uv.dims})
         if "depth" in uv.dims:
             depths = np.asarray(uv.depth.values)
             idx = int(np.argmin(abs(depths - cfg["depth_m"])))
@@ -55,6 +56,27 @@ def patch(ds, start, lon, lat, cfg):
     n = cfg["patch_size"]
     xs = np.asarray(ds.longitude.values)
     ys = np.asarray(ds.latitude.values)
+    if cfg.get("common_grid"):
+        spacing = 1/12
+        xx = -180 + (round((lon+180)/spacing) + np.arange(n)-n//2)*spacing
+        yy = -80 + (round((lat+80)/spacing) + np.arange(n)-n//2)*spacing
+        if xx[0]<xs[0] or xx[-1]>xs[-1] or yy[0]<ys[0] or yy[-1]>ys[-1]:
+            raise ValueError("Patch crosses grid boundary")
+        times = pd.date_range(start, periods=cfg["input_days"], freq="D")
+        if not times.isin(ds.time.values).all():
+            raise ValueError("Missing daily input timestamps")
+        i0=max(0,np.searchsorted(xs,xx[0])-1); i1=min(len(xs),np.searchsorted(xs,xx[-1])+1)
+        j0=max(0,np.searchsorted(ys,yy[0])-1); j1=min(len(ys),np.searchsorted(ys,yy[-1])+1)
+        sub=ds.isel(longitude=slice(i0,i1),latitude=slice(j0,j1)).sel(time=times)
+        sub=sub.interp(longitude=xx,latitude=yy)
+        uv=np.stack([sub[k].transpose("time","latitude","longitude").values for k in ("uo","vo")],axis=1).astype("float32")
+        mask=np.isfinite(uv).all(axis=(0,1))
+        if not mask[n//2,n//2]:
+            raise ValueError("Initial cell not wet")
+        gx,gy=np.meshgrid((xx-lon)*111.195*np.cos(np.deg2rad(lat)),(yy-lat)*111.195)
+        grid=np.stack([gx,gy]).astype("float32")
+        initial=np.exp(-0.5*(gx**2+gy**2)/10**2).astype("float32")
+        return np.where(mask[None,None],uv,0),mask,grid,initial
     dx = (xs - lon + 180) % 360 - 180
     i = int(np.argmin(abs(dx)))
     j = int(np.argmin(abs(ys-lat)))
