@@ -1,4 +1,5 @@
 """GLO12 regular-grid forecast access; never combine forecast cycles."""
+import warnings
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -34,6 +35,9 @@ def open_forecast(path, cfg):
             if set(uv[name].dims) != {"time", "latitude", "longitude"}:
                 raise ValueError("Unexpected velocity dimensions")
             raw = uv[name].attrs.get("units")
+            if (raw is None or not str(raw).strip()) and cfg.get("allow_missing_velocity_units", False):
+                warnings.warn(f"{store}: {name} missing units; assuming m/s by explicit configuration", RuntimeWarning)
+                raw = "m s-1"
             unit = "".join(str(raw).lower().split()).replace("−", "-").replace("⁻¹", "-1")
             if unit not in ("m/s", "ms-1", "ms**-1", "ms^-1", "m.s-1", "m.s^-1", "meter/second", "meters/second", "metre/second", "metres/second"):
                 raise ValueError(f"{store}: {name} units={raw!r}; expected m/s")
