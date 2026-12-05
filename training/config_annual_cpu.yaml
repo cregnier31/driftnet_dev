@@ -10,6 +10,7 @@ source:
   steps: 36
   step_hours: 6
 data:
+  preload_region: true
   manifest: training/cycles.csv
   trajectories: training/trajectories.parquet
   cache: training/cache_annual_cpu
