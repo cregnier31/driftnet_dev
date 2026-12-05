@@ -11,6 +11,7 @@ def discover(cfg):
                    for p in paths if ".zarr" in p})
 
 def open_forecast(path, cfg):
+    store = path
     if path.startswith("s3://"):
         import s3fs
         fs = s3fs.S3FileSystem(anon=True, client_kwargs={"endpoint_url": cfg["endpoint"]})
@@ -32,8 +33,11 @@ def open_forecast(path, cfg):
         for name in ("uo", "vo"):
             if set(uv[name].dims) != {"time", "latitude", "longitude"}:
                 raise ValueError("Unexpected velocity dimensions")
-            if uv[name].attrs.get("units") not in ("m/s", "m s-1", "m s**-1", "m s^-1"):
-                raise ValueError("Verify velocity units (expected m/s)")
+            raw = uv[name].attrs.get("units")
+            unit = "".join(str(raw).lower().split()).replace("−", "-").replace("⁻¹", "-1")
+            if unit not in ("m/s", "ms-1", "ms**-1", "ms^-1", "m.s-1", "m.s^-1", "meter/second", "meters/second", "metre/second", "metres/second"):
+                raise ValueError(f"{store}: {name} units={raw!r}; expected m/s")
+            uv[name].attrs["units"] = "m s-1"
         for dim in ("latitude", "longitude", "time"):
             if not uv.indexes[dim].is_monotonic_increasing:
                 uv = uv.sortby(dim)
