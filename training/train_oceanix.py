@@ -104,6 +104,7 @@ def main(cfg, smoke_test=False):
         baseline = DriftNet(hidden=int(t.get("baseline_hidden", 8)), steps=36)
         baseline.load_state_dict(torch.load(base / "best.pt", map_location="cpu", weights_only=True))
         save("baseline_validation.json", evaluate(baseline, "val"))
+        save("baseline_test.json", evaluate(baseline, "test"))
         print("Saved E03 zero-shot validation baseline (not used as initialization)", flush=True)
         del baseline
     else:
