@@ -1,0 +1,13 @@
+caches:
+  GLO12: training/cache_annual_cpu
+  GLONET: training/cache_glonet_annual
+  GLOW: training/cache_glow_annual
+  GLO36: training/cache_glo36_annual
+training:
+  pretrained: training/runs/multisystem_cpu
+  output: training/runs/e04_cpu
+  seed: 42
+  hidden: 8
+  batch_size: 4
+  epochs: 30
+  lr: 0.0003
