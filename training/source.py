@@ -20,6 +20,15 @@ def open_forecast(path, cfg):
     ds = xr.open_zarr(path, consolidated=None, chunks={})
     try:
         uv = ds[["uo", "vo"]]
+        if cfg.get("glo36_time"):
+            if uv.sizes.get("first_day_datetime") != 1:
+                raise ValueError("Expected one forecast reference time")
+            first = pd.Timestamp(uv.first_day_datetime.values[0])
+            leads = uv.lead_day_index.values
+            if not np.array_equal(leads, np.arange(7)):
+                raise ValueError("Unexpected GLO36 lead days")
+            times = first + pd.to_timedelta(leads, unit="D")
+            uv = uv.isel(first_day_datetime=0, drop=True).rename({"lead_day_index":"time"}).assign_coords(time=times.values)
         uv = uv.rename({k:v for k,v in {"lat":"latitude","lon":"longitude"}.items() if k in uv.dims})
         if "depth" in uv.dims:
             depths = np.asarray(uv.depth.values)
