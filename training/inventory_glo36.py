@@ -1,4 +1,4 @@
-"""Pair 2023 GLO36 trajectories using internal reference timestamps."""
+"""Pair GLO36 trajectories using internal reference timestamps."""
 from pathlib import Path
 import pandas as pd
 import s3fs
@@ -21,16 +21,19 @@ def main():
                 raise ValueError(f"Duplicate reference: {cycle}")
             stores[cycle]="s3://"+path
     rows=[]
-    for f in sorted(root.rglob("Trajectories_GLO36_2023*.parquet")):
+    for f in sorted(root.rglob("Trajectories_GLO36_*.parquet")):
         if "drift6_dt15_" not in str(f):
             continue
         cycle=pd.to_datetime(f.name.split("_")[2],format="%Y%m%d")
         if cycle not in stores:
             raise ValueError(f"No matching reference for {f}")
         rows.append(dict(cycle=cycle,store=stores[cycle],trajectory=str(f)))
+    if not rows:
+        raise ValueError("No GLO36 cycles found")
     df=pd.DataFrame(rows).sort_values("cycle")
-    if len(df)!=51 or df.cycle.duplicated().any():
-        raise ValueError("Expected 51 unique 2023 cycles")
+    if df.cycle.duplicated().any():
+        raise ValueError("Duplicate GLO36 cycles found")
+    print(f"Found {len(df)} unique GLO36 cycles")
     out=Path("training/manifests/glo36_paired.csv")
     out.parent.mkdir(parents=True,exist_ok=True)
     df.to_csv(out,index=False,mode="x")
