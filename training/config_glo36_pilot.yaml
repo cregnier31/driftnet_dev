@@ -1,0 +1,21 @@
+source:
+  endpoint: https://minio.dive.edito.eu
+  prefix: project-moi-glo36-oceanbench/public
+  glo36_time: true
+  depth_m: 15
+  depth_method: nearest
+  allow_missing_velocity_units: true
+  patch_size: 64
+  input_days: 6
+  steps: 24
+  step_hours: 6
+  target_extension_hours: 0
+data:
+  manifest: training/manifests/glo36_paired.csv
+  trajectories: training/manifests/glo36_trajectories.parquet
+  cache: training/cache_glo36_pilot
+  scheme: AdvectionRK4
+  region: [-80, -10, 20, 60]
+  preload_region: true
+  pilot_cycles_per_split: 2
+  max_particles_per_cycle: 20
