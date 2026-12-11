@@ -5,7 +5,7 @@ from model_oceanix import ConvLSTMCell
 
 def initial_encoding(grid, days):
     # prepare.py centers coordinates at the exact release, (0,0) km.
-    d = -grid.square().sum(1)
+    d = -grid.norm(dim=1)
     d = d - d.amin(dim=(1,2), keepdim=True)
     first = d / d.amax(dim=(1,2), keepdim=True).clamp_min(1e-8)
     return torch.cat((first[:,None], torch.ones_like(first[:,None]).expand(-1,days-1,-1,-1)),1)
