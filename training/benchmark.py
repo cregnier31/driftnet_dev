@@ -130,10 +130,15 @@ def main():
         for epoch in range(t['epochs']):
             net.train(); loaders={s:iter(DataLoader(ds[s,'train'],batch_size=bs,sampler=RandomSampler(ds[s,'train'],replacement=True,num_samples=n*bs))) for s in systems}; order=np.repeat(systems,n); rng.shuffle(order)
             start=time.perf_counter(); running=0.0
+            # Online training metrics: sampled batches before each optimizer update.
+            totals=torch.zeros(5,device=device,dtype=torch.float64)
             print(f'epoch {epoch+1}/{t["epochs"]}: {len(order)} batches',flush=True)
             if device.type=='cuda': torch.cuda.reset_peak_memory_stats()
             for step,s in enumerate(order,1):
-                b={k:v.to(device) for k,v in truncate(next(loaders[s]),a.days).items()}; loss=loss_fn(predict(net,b),b,a.loss,a.scale,a.weight)
+                b={k:v.to(device) for k,v in truncate(next(loaders[s]),a.days).items()}; pred=predict(net,b); loss=loss_fn(pred,b,a.loss,a.scale,a.weight)
+                with torch.no_grad():
+                    d,q,valid=quantities(pred.detach(),b['target'],origin(b))
+                    totals+=torch.stack([d.square().sum(),d.new_tensor(d.numel()),torch.where(valid,q,0).sum(),valid.sum().to(d.dtype),d.new_tensor(len(d))]).double()
                 if not torch.isfinite(loss): raise RuntimeError('nonfinite loss')
                 opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),1); opt.step()
                 running+=loss.detach().item()
@@ -149,7 +154,17 @@ def main():
             end=groups.fde_km.mean().mean()/a.scale
             objective={'mse':m,'separation':sep,'liu':l,'combined':m+a.weight*(sep+end+l),'paper2025':0.6*m+0.4*l,'paper2025_normalized':0.6*m+0.4*l}[a.loss]
             score=objective if a.selection=='objective' else mse_score
-            hist.append({'epoch':epoch+1,'val_mse_km2':mse_score,'val_objective':objective}); pd.DataFrame(hist).to_csv(out/'history.csv',index=False); print(hist[-1],flush=True)
+            sq,count,lsum,lcount,_=totals.cpu().tolist()
+            row={'epoch':epoch+1,'val_mse_km2':mse_score,'val_objective':objective,
+                 'train_mse_km2':sq/count,'train_liu_error':lsum/lcount if lcount else float('nan'),
+                 'train_objective':running/len(order),'val_liu_error':l,
+                 'val_ade_km':sep*a.scale,'val_fde_km':end*a.scale,
+                 'learning_rate':opt.param_groups[0]['lr'],'epoch_seconds':time.perf_counter()-start}
+            for system,g in groups:
+                for metric in ('mse_km2','ade_km','fde_km','liu_error','liu_skill'):
+                    row[f'val_{system}_{metric}']=g[metric].mean()
+            hist.append(row)
+            tmp=out/'history.csv.tmp'; pd.DataFrame(hist).to_csv(tmp,index=False); tmp.replace(out/'history.csv'); print(row,flush=True)
             torch.save(net.state_dict(),out/'last.pt')
             if score<best: best=score; torch.save(net.state_dict(),out/'best.pt')
         net.load_state_dict(torch.load(out/'best.pt',map_location='cpu',weights_only=True))
