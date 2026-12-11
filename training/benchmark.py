@@ -75,7 +75,7 @@ def truncate(b, days=6):
     return b
 
 @torch.no_grad()
-def evaluate(net, datasets, split, batch_size, days=6):
+def evaluate(net, datasets, split, batch_size, days=6, objective=None):
     net.eval(); rows=[]
     for (s,k),ds in datasets.items():
         if k!=split: continue
@@ -105,7 +105,7 @@ def summarize(df):
     return z
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); a=p.parse_args()
     cfg=yaml.safe_load(Path(a.config).read_text()); t=cfg['training']; t['epochs']=a.epochs if a.epochs is not None else t['epochs']; t['lr']=a.lr if a.lr is not None else t['lr']; torch.manual_seed(a.seed); rng=np.random.default_rng(a.seed); torch.set_num_threads(t.get('threads',4))
     with np.load(Path(t['baseline_pretrained'])/'normalization.npz') as f: mean,std=f['mean'],f['std']
     frames=[]
@@ -125,7 +125,15 @@ def main():
                 b=truncate(next(loaders[s]),a.days); loss=loss_fn(predict(net,b),b,a.loss,a.scale,a.weight)
                 if not torch.isfinite(loss): raise RuntimeError('nonfinite loss')
                 opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),1); opt.step()
-            val=evaluate(net,ds,'val',bs,a.days); score=val.groupby('system').mse_km2.mean().mean(); hist.append({'epoch':epoch+1,'val_mse_km2':score}); pd.DataFrame(hist).to_csv(out/'history.csv',index=False); print(hist[-1],flush=True)
+            val=evaluate(net,ds,'val',bs,a.days); mse_score=val.groupby('system').mse_km2.mean().mean()
+            groups=val.groupby('system')
+            m=mse_score/(1 if a.loss=='paper2025' else a.scale**2)
+            l=groups.liu_error.mean().fillna(0).mean()
+            sep=groups.ade_km.mean().mean()/a.scale
+            end=groups.fde_km.mean().mean()/a.scale
+            objective={'mse':m,'separation':sep,'liu':l,'combined':m+a.weight*(sep+end+l),'paper2025':0.6*m+0.4*l,'paper2025_normalized':0.6*m+0.4*l}[a.loss]
+            score=objective if a.selection=='objective' else mse_score
+            hist.append({'epoch':epoch+1,'val_mse_km2':mse_score,'val_objective':objective}); pd.DataFrame(hist).to_csv(out/'history.csv',index=False); print(hist[-1],flush=True)
             torch.save(net.state_dict(),out/'last.pt')
             if score<best: best=score; torch.save(net.state_dict(),out/'best.pt')
         net.load_state_dict(torch.load(out/'best.pt',map_location='cpu',weights_only=True))
