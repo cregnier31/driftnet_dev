@@ -41,11 +41,21 @@ def main():
                     w.add_scalar("validation/MSE_km2",mse,epoch)
                     if "train_mse_km2" in row and math.isfinite(row["train_mse_km2"]) and row["train_mse_km2"]>=0:
                         w.add_scalar("training/RMSE_km",math.sqrt(row["train_mse_km2"]),epoch)
+                        w.add_scalar("generalization/RMSE_gap_online_km",math.sqrt(mse)-math.sqrt(row["train_mse_km2"]),epoch)
+                    for col,tag in {"train_liu_error":"training/Liu_error","train_objective":"training/objective","val_liu_error":"validation/Liu_error","val_ade_km":"validation/ADE_km","val_fde_km":"validation/FDE_km","learning_rate":"optimizer/learning_rate","epoch_seconds":"performance/epoch_seconds"}.items():
+                        value=row.get(col,float("nan"))
+                        if math.isfinite(value): w.add_scalar(tag,value,epoch)
+                    for system in ("GLO12","GLO36","GLONET","GLOW"):
+                        for metric in ("mse_km2","ade_km","fde_km","liu_error","liu_skill"):
+                            value=row.get(f"val_{system}_{metric}",float("nan"))
+                            if math.isfinite(value):
+                                w.add_scalar(f"systems/{system}/{metric}",value,epoch)
+                                if metric=="mse_km2" and value>=0: w.add_scalar(f"systems/{system}/rmse_km",math.sqrt(value),epoch)
                     obj=row.get("val_objective",float("nan"))
                     if math.isfinite(obj):
                         kind=cfg.get("loss","unknown")
                         w.add_scalar("objective/"+kind,obj,epoch)
-                        if kind in ("paper2025","paper2025_normalized"):
+                        if kind in ("paper2025","paper2025_normalized") and not math.isfinite(row.get("val_liu_error",float("nan"))):
                             scale=cfg.get("scale",25) if kind.endswith("normalized") else 1
                             liu=(obj-.6*mse/scale**2)/.4
                             w.add_scalar("validation/Liu_error_inferred",liu,epoch)
