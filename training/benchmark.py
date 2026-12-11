@@ -71,7 +71,8 @@ def predict(net,b):
 
 def truncate(b, days=6):
     b=dict(b); b['uv']=b['uv'][:,:days]; b['target']=b['target'][:,:4*days];
-    if b['uv'].shape[1]!=days or b['target'].shape[1]!=4*days: raise ValueError('Insufficient horizon for requested benchmark'); return b
+    if b['uv'].shape[1]!=days or b['target'].shape[1]!=4*days: raise ValueError('Insufficient horizon for requested benchmark')
+    return b
 
 @torch.no_grad()
 def evaluate(net, datasets, split, batch_size, days=6):
@@ -81,14 +82,27 @@ def evaluate(net, datasets, split, batch_size, days=6):
         offset=0
         for b in DataLoader(ds,batch_size=batch_size):
             b=truncate(b,days); pred=predict(net,b); dist,liu,valid=quantities(pred,b['target'],origin(b))
+            acp=autocorrelation(pred); act=autocorrelation(b['target'])
             for i in range(len(dist)):
                 x=dist[i]; q=float(liu[i]) if valid[i] else float('nan')
-                rows.append(dict(system=s,path=ds.paths[offset+i],fde_km=float(x[-1]),ade_km=float(x.mean()),mse_km2=float(x.square().mean()),liu_error=q,liu_skill=max(0,1-q) if valid[i] else float('nan'),**{f'd{i+1:02d}_km':float(v) for i,v in enumerate(x)}))
+                rows.append(dict(system=s,path=ds.paths[offset+i],fde_km=float(x[-1]),ade_km=float(x.mean()),mse_km2=float(x.square().mean()),liu_error=q,liu_skill=max(0,1-q) if valid[i] else float('nan'),**{f'd{i+1:02d}_km':float(v) for i,v in enumerate(x)}, **{f'ac_{kind}_{axis}_{lag}':float(ac[i,lag,j]) for kind,ac in [('pred',acp),('ref',act)] for j,axis in enumerate(('u','v')) for lag in range(ac.shape[1])}))
             offset+=len(dist)
     return pd.DataFrame(rows)
 
+def autocorrelation(trajectory):
+    # Explicit local convention: uncentered, energy-normalized, biased ACF.
+    v=torch.cat([torch.zeros_like(trajectory[:,:1]),trajectory],1).diff(dim=1)
+    energy=v.square().sum(1)
+    return torch.stack([(v[:,:v.shape[1]-lag]*v[:,lag:]).sum(1)/energy.clamp_min(1e-12) for lag in range(v.shape[1])],1).masked_fill(energy[:,None,:]<=1e-12,float('nan'))
+
 def summarize(df):
-    z=df.groupby('system')[['fde_km','ade_km','mse_km2','liu_error','liu_skill']].mean(); z['rmse_km']=np.sqrt(z.pop('mse_km2')); return z
+    z=df.groupby('system')[['fde_km','ade_km','mse_km2','liu_error','liu_skill']].mean(); z['rmse_km']=np.sqrt(z.pop('mse_km2'));  
+    for axis in ('u','v'):
+        pcols=[c for c in df if c.startswith(f'ac_pred_{axis}_')]; rcols=[c.replace('ac_pred_','ac_ref_') for c in pcols]
+        for system,g in df.groupby('system'):
+            p=g[pcols].to_numpy(); r=g[rcols].to_numpy(); valid=np.isfinite(p)&np.isfinite(r); p=np.where(valid,p,np.nan); r=np.where(valid,r,np.nan)
+            z.loc[system,f'delta_R_{axis}']=np.nanmean(np.abs(np.nanmean(p,axis=0)-np.nanmean(r,axis=0)))
+    return z
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); a=p.parse_args()
