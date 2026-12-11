@@ -24,7 +24,7 @@ CSV columns: system,path,step,x_km,y_km (steps 1–24). Tracks must be independe
 
 ## E11 — 2025 publication-inspired reference
 
-The supplied 2025 paper excerpt specifies a 3→64 convolution, LeakyReLU, ConvLSTM, 64→2 convolution and spatial Softmax. Its initial encoding is normalized negative squared distance at the first time and ones thereafter. The published learning objective is 0.6 MSE + 0.4 Liu, Adam at 5e-4 for 750 epochs. Liu is therefore not a new contribution of this project.
+The supplied 2025 paper excerpt specifies a 3→64 convolution, LeakyReLU, ConvLSTM, 64→2 convolution and spatial Softmax. Its initial encoding is normalized negative Euclidean distance at the first time and ones thereafter. The published learning objective is 0.6 MSE + 0.4 Liu, Adam at 5e-4 for 750 epochs. Liu is therefore not a new contribution of this project.
 
 [model_driftnet2025.py](model_driftnet2025.py) implements these channel counts with daily recurrence. The temporal interpretation is provisional: two maps per day are treated as midpoint/end, with intermediate PDFs interpolated to six-hour steps; the first interpolation uses the cached Gaussian. Kernel 3, wet masking, daily recurrence and interpolation are local design choices, not verified paper details. The cache uses local km coordinates centered on the exact release, so the benchmark now uses zero as the initial coordinate for Liu metrics rather than the Gaussian centroid. Re-evaluate earlier benchmark outputs before comparing.
 
@@ -37,3 +37,7 @@ python -u training/benchmark.py --config training/config_e11_driftnet2025.yaml -
 ```
 
 The benchmark still uses a six-day common window and validation MSE selection; it is not an exact reproduction of the published experiment. For controlled loss ablations use identical architecture, seed, learning rate and epoch budget. The 750-epoch configuration is not a recommendation to launch before pilot validation. No real-cache or runtime tests have yet been performed for E11.
+
+### Full-publication audit update
+
+Equation 5 includes a square root: E11 now uses negative Euclidean distance. Equation 10 also includes a square root, consistent with the existing Liu implementation. Use `--days 6` (default) or `--days 9` (requires all selected caches to support nine days). Use `--selection objective` for combined validation loss checkpoint selection; default remains MSE. Summary includes delta_R_u and delta_R_v using paired finite trajectories, uncentered energy-normalized autocorrelation at all available lags, then mean absolute difference of ensemble curves. This convention is provisional. The two-map interpolation and lightweight CNN/LSTM remain adaptations, not exact reproductions. Real-cache runtime validation is pending. Do not compare six-day and nine-day results directly.
