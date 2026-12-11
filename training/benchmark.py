@@ -1,5 +1,5 @@
 """Place in training/. Uses existing model.py, model_oceanix.py and train.py."""
-import argparse, json, math
+import argparse, json, math, time
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -77,11 +77,13 @@ def truncate(b, days=6):
 @torch.no_grad()
 def evaluate(net, datasets, split, batch_size, days=6, objective=None):
     net.eval(); rows=[]
+    device=next(net.parameters()).device
+    print(f'Evaluating {split}',flush=True)
     for (s,k),ds in datasets.items():
         if k!=split: continue
         offset=0
         for b in DataLoader(ds,batch_size=batch_size):
-            b=truncate(b,days); pred=predict(net,b); dist,liu,valid=quantities(pred,b['target'],origin(b))
+            b=truncate(b,days); gpu_batch={k:v.to(device) for k,v in b.items()}; pred=predict(net,gpu_batch).cpu(); dist,liu,valid=quantities(pred,b['target'],origin(b))
             acp=autocorrelation(pred); act=autocorrelation(b['target'])
             for i in range(len(dist)):
                 x=dist[i]; q=float(liu[i]) if valid[i] else float('nan')
@@ -105,8 +107,14 @@ def summarize(df):
     return z
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); p.add_argument('--device',choices=['cpu','cuda','auto'],default='cpu'); p.add_argument('--log-every',type=int,default=20); p.add_argument('--batch-size',type=int); p.add_argument('--batches-per-system',type=int); a=p.parse_args()
+    if any(v is not None and v<=0 for v in (a.log_every,a.batch_size,a.batches_per_system)): p.error('batch and logging options must be positive')
+    device=torch.device('cuda' if a.device=='auto' and torch.cuda.is_available() else 'cpu' if a.device=='auto' else a.device)
+    if device.type=='cuda' and not torch.cuda.is_available(): raise RuntimeError('CUDA requested but unavailable')
+    print('device',device,torch.cuda.get_device_name(0) if device.type=='cuda' else '',flush=True)
     cfg=yaml.safe_load(Path(a.config).read_text()); t=cfg['training']; t['epochs']=a.epochs if a.epochs is not None else t['epochs']; t['lr']=a.lr if a.lr is not None else t['lr']; torch.manual_seed(a.seed); rng=np.random.default_rng(a.seed); torch.set_num_threads(t.get('threads',4))
+    if a.batch_size is not None: t['batch_size']=a.batch_size
+    if a.batches_per_system is not None: t['batches_per_system']=a.batches_per_system
     with np.load(Path(t['baseline_pretrained'])/'normalization.npz') as f: mean,std=f['mean'],f['std']
     frames=[]
     for s,c in cfg['caches'].items():
@@ -115,16 +123,24 @@ def main():
     if idx.groupby('cycle').split.nunique().gt(1).any(): raise ValueError('cycle leakage')
     ds={(s,k):Samples(idx[(idx.system==s)&(idx.split==k)],mean,std) for s in cfg['caches'] for k in ('train','val','test')}
     out=Path(a.output); out.mkdir(parents=True,exist_ok=False); (out/'args.json').write_text(json.dumps(vars(a),indent=2)); idx.to_csv(out/'index.csv',index=False)
-    net=make_model(a); print('parameters',sum(x.numel() for x in net.parameters()),flush=True)
+    net=make_model(a).to(device); print('parameters',sum(x.numel() for x in net.parameters()),flush=True)
     if a.checkpoint: net.load_state_dict(torch.load(a.checkpoint,map_location='cpu',weights_only=True))
     else:
         opt=torch.optim.Adam(net.parameters(),lr=t['lr'],betas=(.5,.999)); bs=t['batch_size']; systems=list(cfg['caches']); n=t.get('batches_per_system') or math.ceil(sum(len(ds[s,'train']) for s in systems)/(len(systems)*bs)); best=float('inf'); hist=[]
         for epoch in range(t['epochs']):
             net.train(); loaders={s:iter(DataLoader(ds[s,'train'],batch_size=bs,sampler=RandomSampler(ds[s,'train'],replacement=True,num_samples=n*bs))) for s in systems}; order=np.repeat(systems,n); rng.shuffle(order)
-            for s in order:
-                b=truncate(next(loaders[s]),a.days); loss=loss_fn(predict(net,b),b,a.loss,a.scale,a.weight)
+            start=time.perf_counter(); running=0.0
+            print(f'epoch {epoch+1}/{t["epochs"]}: {len(order)} batches',flush=True)
+            if device.type=='cuda': torch.cuda.reset_peak_memory_stats()
+            for step,s in enumerate(order,1):
+                b={k:v.to(device) for k,v in truncate(next(loaders[s]),a.days).items()}; loss=loss_fn(predict(net,b),b,a.loss,a.scale,a.weight)
                 if not torch.isfinite(loss): raise RuntimeError('nonfinite loss')
                 opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),1); opt.step()
+                running+=loss.detach().item()
+                if step==1 or step%a.log_every==0 or step==len(order):
+                    elapsed=time.perf_counter()-start; eta=elapsed/step*(len(order)-step)
+                    mem=f' peak_vram_MiB={torch.cuda.max_memory_allocated()/2**20:.0f}' if device.type=='cuda' else ''
+                    print(f'epoch={epoch+1} batch={step}/{len(order)} ({100*step/len(order):.1f}%) loss={running/step:.6g} elapsed_s={elapsed:.1f} train_eta_s={eta:.1f}{mem}',flush=True)
             val=evaluate(net,ds,'val',bs,a.days); mse_score=val.groupby('system').mse_km2.mean().mean()
             groups=val.groupby('system')
             m=mse_score/(1 if a.loss=='paper2025' else a.scale**2)
