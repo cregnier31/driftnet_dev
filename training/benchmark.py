@@ -10,6 +10,8 @@ import yaml
 from model import DriftNet
 from model_oceanix import OceanixDriftNet
 from train import Samples
+from model_driftnet2025 import DriftNet2025
+from losses import paper2025_loss
 
 class CNN(nn.Module):
     def __init__(self, width):
@@ -36,8 +38,7 @@ class LSTM(nn.Module):
         return self.head(y).reshape(b,4*d,2)
 
 def origin(batch):
-    p=batch['initial'].flatten(1)
-    return torch.einsum('bs,bcs->bc',p/p.sum(1,keepdim=True).clamp_min(1e-8),batch['grid'].flatten(2))
+    return torch.zeros_like(batch['target'][:,0])
 
 def quantities(pred,target,start):
     dist=(pred-target).norm(dim=-1)
@@ -48,6 +49,8 @@ def quantities(pred,target,start):
     return dist,liu,denom>1e-6
 
 def loss_fn(pred,b,kind,scale,weight):
+    if kind in ('paper2025','paper2025_normalized'):
+        return paper2025_loss(pred,b['target'],scale if kind.endswith('normalized') else None)
     dist,liu,valid=quantities(pred,b['target'],origin(b))
     mse=dist.square().mean()/scale**2
     sep=dist.mean()/scale
@@ -56,6 +59,7 @@ def loss_fn(pred,b,kind,scale,weight):
     return {'mse':mse,'separation':sep,'liu':l,'combined':mse+weight*(sep+endpoint+l)}[kind]
 
 def make_model(a):
+    if a.method=='paper2025': return DriftNet2025(features=a.width)
     if a.method=='cnn': return CNN(a.width)
     if a.method=='lstm': return LSTM(a.width)
     if a.method=='sequential': return DriftNet(hidden=a.width)
@@ -86,8 +90,8 @@ def summarize(df):
     z=df.groupby('system')[['fde_km','ade_km','mse_km2','liu_error','liu_skill']].mean(); z['rmse_km']=np.sqrt(z.pop('mse_km2')); return z
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); a=p.parse_args()
-    cfg=yaml.safe_load(Path(a.config).read_text()); t=cfg['training']; torch.manual_seed(a.seed); rng=np.random.default_rng(a.seed); torch.set_num_threads(t.get('threads',4))
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); a=p.parse_args()
+    cfg=yaml.safe_load(Path(a.config).read_text()); t=cfg['training']; t['epochs']=a.epochs if a.epochs is not None else t['epochs']; t['lr']=a.lr if a.lr is not None else t['lr']; torch.manual_seed(a.seed); rng=np.random.default_rng(a.seed); torch.set_num_threads(t.get('threads',4))
     with np.load(Path(t['baseline_pretrained'])/'normalization.npz') as f: mean,std=f['mean'],f['std']
     frames=[]
     for s,c in cfg['caches'].items():
