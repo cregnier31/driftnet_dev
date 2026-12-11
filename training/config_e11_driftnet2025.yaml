@@ -8,8 +8,8 @@ training:
   baseline_hidden: 8
   output: training/runs/e11_driftnet2025
   seed: 42
-  features: 8
-  recurrent_hidden: 12
+  features: 64
+  recurrent_hidden: 64
   recurrent_kernel: 3
   batch_size: 4
   batches_per_system: null  # same balanced epoch sample budget as E04
