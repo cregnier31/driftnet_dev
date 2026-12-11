@@ -1,0 +1,18 @@
+caches:
+  GLO12: training/cache_annual_cpu
+  GLONET: training/cache_glonet_annual
+  GLOW: training/cache_glow_annual
+  GLO36: training/cache_glo36_annual
+training:
+  baseline_pretrained: training/runs/multisystem_cpu
+  baseline_hidden: 8
+  output: training/runs/e11_driftnet2025
+  seed: 42
+  features: 8
+  recurrent_hidden: 12
+  recurrent_kernel: 3
+  batch_size: 4
+  batches_per_system: null  # same balanced epoch sample budget as E04
+  threads: 4
+  epochs: 750
+  lr: 0.0005
