@@ -107,7 +107,8 @@ def summarize(df):
     return z
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); p.add_argument('--device',choices=['cpu','cuda','auto'],default='cpu'); p.add_argument('--log-every',type=int,default=20); p.add_argument('--batch-size',type=int); p.add_argument('--batches-per-system',type=int); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); p.add_argument('--device',choices=['cpu','cuda','auto'],default='cpu'); p.add_argument('--log-every',type=int,default=20); p.add_argument('--batch-size',type=int); p.add_argument('--batches-per-system',type=int); p.add_argument('--scheduler',choices=['none','plateau'],default='none'); p.add_argument('--lr-factor',type=float,default=0.5); p.add_argument('--lr-patience',type=int,default=10); p.add_argument('--lr-threshold',type=float,default=1e-3); p.add_argument('--min-lr',type=float,default=1e-6); a=p.parse_args()
+    if not (0<a.lr_factor<1 and a.lr_patience>=0 and 0<=a.lr_threshold<1 and a.min_lr>=0): p.error('Invalid scheduler parameters')
     if any(v is not None and v<=0 for v in (a.log_every,a.batch_size,a.batches_per_system)): p.error('batch and logging options must be positive')
     device=torch.device('cuda' if a.device=='auto' and torch.cuda.is_available() else 'cpu' if a.device=='auto' else a.device)
     if device.type=='cuda' and not torch.cuda.is_available(): raise RuntimeError('CUDA requested but unavailable')
@@ -127,6 +128,8 @@ def main():
     if a.checkpoint: net.load_state_dict(torch.load(a.checkpoint,map_location='cpu',weights_only=True))
     else:
         opt=torch.optim.Adam(net.parameters(),lr=t['lr'],betas=(.5,.999)); bs=t['batch_size']; systems=list(cfg['caches']); n=t.get('batches_per_system') or math.ceil(sum(len(ds[s,'train']) for s in systems)/(len(systems)*bs)); best=float('inf'); hist=[]
+        scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(opt,mode='min',factor=a.lr_factor,patience=a.lr_patience,threshold=a.lr_threshold,threshold_mode='rel',min_lr=a.min_lr) if a.scheduler=='plateau' else None
+        if scheduler is not None and a.min_lr>t['lr']: p.error('Minimum LR exceeds initial LR')
         for epoch in range(t['epochs']):
             net.train(); loaders={s:iter(DataLoader(ds[s,'train'],batch_size=bs,sampler=RandomSampler(ds[s,'train'],replacement=True,num_samples=n*bs))) for s in systems}; order=np.repeat(systems,n); rng.shuffle(order)
             start=time.perf_counter(); running=0.0
@@ -163,6 +166,11 @@ def main():
             for system,g in groups:
                 for metric in ('mse_km2','ade_km','fde_km','liu_error','liu_skill'):
                     row[f'val_{system}_{metric}']=g[metric].mean()
+            if scheduler is not None:
+                scheduler.step(float(objective))
+                if opt.param_groups[0]['lr']!=row['learning_rate']:
+                    print(f"LR reduced: {row['learning_rate']:.6g} -> {opt.param_groups[0]['lr']:.6g}",flush=True)
+            row['next_learning_rate']=opt.param_groups[0]['lr']
             hist.append(row)
             tmp=out/'history.csv.tmp'; pd.DataFrame(hist).to_csv(tmp,index=False); tmp.replace(out/'history.csv'); print(row,flush=True)
             torch.save(net.state_dict(),out/'last.pt')
