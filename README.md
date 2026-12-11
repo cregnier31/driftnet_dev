@@ -90,6 +90,23 @@ Use a suitable HPC compute allocation. Each output directory must be new. See [t
 
 The benchmark scripts are published for review and have not been validated on the actual HPC caches. CNN/LSTM are proposed baselines, not exact published implementations. Ocean Parcels trajectory generation, alignment of independent physical references, Lagrangian time-scale metrics and SSH conditioning remain outstanding. If numerical RK4 trajectories are themselves the targets, the experiment measures numerical emulation rather than physical improvement over RK4. No new benchmark performance is claimed before common-test evaluation. Existing E05 runs and checkpoints are unchanged.
 
+
+## E11 — 2025 publication-inspired reference
+
+The supplied 2025 paper excerpt specifies a 3→64 convolution, LeakyReLU, ConvLSTM, 64→2 convolution and spatial Softmax. Its initial encoding is normalized negative squared distance at the first time and ones thereafter. The published learning objective is 0.6 MSE + 0.4 Liu, Adam at 5e-4 for 750 epochs. Liu is therefore not a new contribution of this project.
+
+[model_driftnet2025.py](training/model_driftnet2025.py) implements these channel counts with daily recurrence. The temporal interpretation is provisional: two maps per day are treated as midpoint/end, with intermediate PDFs interpolated to six-hour steps; the first interpolation uses the cached Gaussian. Kernel 3, wet masking, daily recurrence and interpolation are local design choices, not verified paper details. The cache uses local km coordinates centered on the exact release, so the benchmark now uses zero as the initial coordinate for Liu metrics rather than the Gaussian centroid. Re-evaluate earlier benchmark outputs before comparing.
+
+[losses.py](training/losses.py) provides paper2025 (raw km² MSE) and paper2025_normalized (MSE divided by scale², default 25 km). Both use 0.6/0.4 weights and Euclidean separation as stated in the paper prose; coordinate scaling and the apparent squared-distance ambiguity in Eq. 10 require original-code verification.
+
+```bash
+python -u training/benchmark.py --config training/config_e11_driftnet2025.yaml --method paper2025 --width 64 --loss paper2025 --epochs 1 --output training/runs/e11_pilot
+python -u training/benchmark.py --config training/config_e11_driftnet2025.yaml --method paper2025 --width 64 --loss paper2025 --output training/runs/e11_driftnet2025
+python -u training/benchmark.py --config training/config_e11_driftnet2025.yaml --method paper2025 --width 64 --loss paper2025_normalized --output training/runs/e12_normalized
+```
+
+The benchmark still uses a six-day common window and validation MSE selection; it is not an exact reproduction of the published experiment. For controlled loss ablations use identical architecture, seed, learning rate and epoch budget. The 750-epoch configuration is not a recommendation to launch before pilot validation. No real-cache or runtime tests have yet been performed for E11.
+
 ## Original attribution and license
 
 Please, cite the author : Botvynko et al., 2023
