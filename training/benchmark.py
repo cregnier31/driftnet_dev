@@ -1,0 +1,115 @@
+"""Place in training/. Uses existing model.py, model_oceanix.py and train.py."""
+import argparse, json, math
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, RandomSampler
+import yaml
+from model import DriftNet
+from model_oceanix import OceanixDriftNet
+from train import Samples
+
+class CNN(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.net = nn.Sequential(nn.Conv2d(45,width,3,padding=1),nn.LeakyReLU(),nn.Conv2d(width,width,3,padding=1),nn.LeakyReLU(),nn.Conv2d(width,36,3,padding=1))
+    def forward(self,uv,initial,mask,grid):
+        b,d,_,h,w=uv.shape
+        x=torch.cat([uv,initial[:,None,None].expand(-1,d,-1,-1,-1),mask[:,None,None].expand(-1,d,-1,-1,-1).to(uv.dtype),torch.ones_like(uv[:,:,:1])],2)
+        x=torch.cat([x,x.new_zeros(b,9-d,5,h,w)],1)
+        z=self.net(x.reshape(b,45,h,w))[:,:4*d]
+        p=z.masked_fill(~mask[:,None].bool(),float('-inf')).flatten(2).softmax(-1)
+        return torch.einsum('bts,bcs->btc',p,grid.flatten(2))
+
+class LSTM(nn.Module):
+    def __init__(self,width):
+        super().__init__()
+        self.rnn=nn.LSTM(4*4*4,width,batch_first=True)
+        self.head=nn.Linear(width,8)
+    def forward(self,uv,initial,mask,grid):
+        b,d,_,h,w=uv.shape
+        x=torch.cat([uv,initial[:,None,None].expand(-1,d,-1,-1,-1),mask[:,None,None].expand(-1,d,-1,-1,-1).to(uv.dtype)],2)
+        x=nn.functional.adaptive_avg_pool2d(x.reshape(b*d,4,h,w),(4,4)).reshape(b,d,64)
+        y,_=self.rnn(x)
+        return self.head(y).reshape(b,4*d,2)
+
+def origin(batch):
+    p=batch['initial'].flatten(1)
+    return torch.einsum('bs,bcs->bc',p/p.sum(1,keepdim=True).clamp_min(1e-8),batch['grid'].flatten(2))
+
+def quantities(pred,target,start):
+    dist=(pred-target).norm(dim=-1)
+    path=torch.cat([start[:,None],target],1).diff(dim=1).norm(dim=-1).cumsum(1)
+    denom=path.sum(1)
+    # Liu-Weisberg normalized cumulative separation; undefined for stationary tracks.
+    liu=dist.sum(1)/denom.clamp_min(1e-6)
+    return dist,liu,denom>1e-6
+
+def loss_fn(pred,b,kind,scale,weight):
+    dist,liu,valid=quantities(pred,b['target'],origin(b))
+    mse=dist.square().mean()/scale**2
+    sep=dist.mean()/scale
+    endpoint=dist[:,-1].mean()/scale
+    l=liu[valid].mean() if valid.any() else mse*0
+    return {'mse':mse,'separation':sep,'liu':l,'combined':mse+weight*(sep+endpoint+l)}[kind]
+
+def make_model(a):
+    if a.method=='cnn': return CNN(a.width)
+    if a.method=='lstm': return LSTM(a.width)
+    if a.method=='sequential': return DriftNet(hidden=a.width)
+    return OceanixDriftNet(features=a.width,recurrent_hidden=a.hidden)
+
+def predict(net,b):
+    if isinstance(net,DriftNet): net.steps=4*b['uv'].shape[1]
+    return net(b['uv'],b['initial'],b['mask'],b['grid'])
+
+def truncate(b):
+    b=dict(b); b['uv']=b['uv'][:,:6]; b['target']=b['target'][:,:24]; return b
+
+@torch.no_grad()
+def evaluate(net, datasets, split, batch_size):
+    net.eval(); rows=[]
+    for (s,k),ds in datasets.items():
+        if k!=split: continue
+        offset=0
+        for b in DataLoader(ds,batch_size=batch_size):
+            b=truncate(b); pred=predict(net,b); dist,liu,valid=quantities(pred,b['target'],origin(b))
+            for i in range(len(dist)):
+                x=dist[i]; q=float(liu[i]) if valid[i] else float('nan')
+                rows.append(dict(system=s,path=ds.paths[offset+i],fde_km=float(x[-1]),ade_km=float(x.mean()),mse_km2=float(x.square().mean()),liu_error=q,liu_skill=max(0,1-q) if valid[i] else float('nan'),**{f'd{i+1:02d}_km':float(v) for i,v in enumerate(x)}))
+            offset+=len(dist)
+    return pd.DataFrame(rows)
+
+def summarize(df):
+    z=df.groupby('system')[['fde_km','ade_km','mse_km2','liu_error','liu_skill']].mean(); z['rmse_km']=np.sqrt(z.pop('mse_km2')); return z
+
+def main():
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); a=p.parse_args()
+    cfg=yaml.safe_load(Path(a.config).read_text()); t=cfg['training']; torch.manual_seed(a.seed); rng=np.random.default_rng(a.seed); torch.set_num_threads(t.get('threads',4))
+    with np.load(Path(t['baseline_pretrained'])/'normalization.npz') as f: mean,std=f['mean'],f['std']
+    frames=[]
+    for s,c in cfg['caches'].items():
+        x=pd.read_csv(Path(c)/'index.csv'); x['system']=s; frames.append(x)
+    idx=pd.concat(frames,ignore_index=True)
+    if idx.groupby('cycle').split.nunique().gt(1).any(): raise ValueError('cycle leakage')
+    ds={(s,k):Samples(idx[(idx.system==s)&(idx.split==k)],mean,std) for s in cfg['caches'] for k in ('train','val','test')}
+    out=Path(a.output); out.mkdir(parents=True,exist_ok=False); (out/'args.json').write_text(json.dumps(vars(a),indent=2)); idx.to_csv(out/'index.csv',index=False)
+    net=make_model(a); print('parameters',sum(x.numel() for x in net.parameters()),flush=True)
+    if a.checkpoint: net.load_state_dict(torch.load(a.checkpoint,map_location='cpu',weights_only=True))
+    else:
+        opt=torch.optim.Adam(net.parameters(),lr=t['lr'],betas=(.5,.999)); bs=t['batch_size']; systems=list(cfg['caches']); n=t.get('batches_per_system') or math.ceil(sum(len(ds[s,'train']) for s in systems)/(len(systems)*bs)); best=float('inf'); hist=[]
+        for epoch in range(t['epochs']):
+            net.train(); loaders={s:iter(DataLoader(ds[s,'train'],batch_size=bs,sampler=RandomSampler(ds[s,'train'],replacement=True,num_samples=n*bs))) for s in systems}; order=np.repeat(systems,n); rng.shuffle(order)
+            for s in order:
+                b=truncate(next(loaders[s])); loss=loss_fn(predict(net,b),b,a.loss,a.scale,a.weight)
+                if not torch.isfinite(loss): raise RuntimeError('nonfinite loss')
+                opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),1); opt.step()
+            val=evaluate(net,ds,'val',bs); score=val.groupby('system').mse_km2.mean().mean(); hist.append({'epoch':epoch+1,'val_mse_km2':score}); pd.DataFrame(hist).to_csv(out/'history.csv',index=False); print(hist[-1],flush=True)
+            torch.save(net.state_dict(),out/'last.pt')
+            if score<best: best=score; torch.save(net.state_dict(),out/'best.pt')
+        net.load_state_dict(torch.load(out/'best.pt',map_location='cpu',weights_only=True))
+    for split in ('val','test'):
+        df=evaluate(net,ds,split,t['batch_size']); df.to_csv(out/f'{split}_trajectories.csv',index=False); summarize(df).to_csv(out/f'{split}_summary.csv'); print(split,summarize(df),flush=True)
+if __name__=='__main__': main()
