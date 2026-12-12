@@ -17,16 +17,17 @@ class DriftNet2025(nn.Module):
     Linear interpolation from the preceding endpoint supplies quarter-day maps.
     This is an adaptation, not a verified published temporal layout.
     """
-    def __init__(self, features=64, kernel=3):
+    def __init__(self, features=64, kernel=3, input_channels=2):
         super().__init__()
-        self.encoder = nn.Sequential(nn.Conv2d(3,features,3,padding=1),nn.LeakyReLU())
+        self.input_channels = input_channels
+        self.encoder = nn.Sequential(nn.Conv2d(input_channels+1,features,3,padding=1),nn.LeakyReLU())
         self.cell = ConvLSTMCell(features,features,kernel)
         self.decoder = nn.Conv2d(features,2,3,padding=1)
 
     def forward(self,uv,initial,mask,grid,return_pdf=False):
         b,days,c,h,w = uv.shape
-        if c != 2 or days not in (6,9) or not mask.flatten(1).any(1).all():
-            raise ValueError("Expected 6/9 daily UV fields and nonempty wet masks")
+        if c != self.input_channels or days not in (6,9) or not mask.flatten(1).any(1).all():
+            raise ValueError("Expected configured channels, 6/9 daily fields and nonempty wet masks")
         y0 = initial_encoding(grid,days)
         state = None
         # Cached Gaussian is used only as the initial probability for interpolation.
