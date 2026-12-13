@@ -37,6 +37,28 @@ class ADTSamples(Samples):
         b['uv'] = torch.cat((b['uv'][:6],torch.from_numpy(z)),dim=1)
         return b
 
+class CombinedSatelliteSamples(ADTSamples):
+    def __init__(self, rows, mean, std, adt_root, geo_root, system, adt_mean, adt_std, geo_mean, geo_std):
+        super().__init__(rows, mean, std, adt_root, system, 'daily', adt_mean, adt_std)
+        geo = pd.read_csv(Path(geo_root)/system/'index.csv')
+        keys = ['path','split','cycle','particle_id']
+        if geo.path.duplicated().any(): raise ValueError('Duplicate geostrophic paths')
+        joined = rows[keys].merge(geo[keys+['satellite_path']], on=keys, how='left', validate='one_to_one')
+        if joined.satellite_path.isna().any(): raise ValueError(f'Missing geostrophic matches: {system}')
+        self.geo_paths = joined.satellite_path.tolist()
+        self.geo_mean, self.geo_std = geo_mean, geo_std
+    def __getitem__(self, i):
+        b = super().__getitem__(i)
+        with np.load(self.geo_paths[i]) as f:
+            z, valid = f['geo'], f['geo_valid'].astype(bool)
+        if z.shape != (6,2,*b['uv'].shape[-2:]) or valid.shape != z.shape:
+            raise ValueError('Invalid geostrophic shape')
+        if not np.isfinite(z[valid]).all() or np.any(valid & ~b['mask'].numpy()[None,None]):
+            raise ValueError('Invalid geostrophic values or mask')
+        z = np.where(valid,(z-self.geo_mean)/self.geo_std,0).astype('float32')
+        b['uv'] = torch.cat((b['uv'],torch.from_numpy(z)),dim=1)
+        return b
+
 class CNN(nn.Module):
     def __init__(self, width):
         super().__init__()
@@ -83,7 +105,7 @@ def loss_fn(pred,b,kind,scale,weight):
     return {'mse':mse,'separation':sep,'liu':l,'combined':mse+weight*(sep+endpoint+l)}[kind]
 
 def make_model(a):
-    if a.method=='paper2025': return DriftNet2025(features=a.width,input_channels=2+{'none':0,'persistent':1,'daily':1,'geostrophic':2}[getattr(a,'adt_mode','none')])
+    if a.method=='paper2025': return DriftNet2025(features=a.width,input_channels=2+{'none':0,'persistent':1,'daily':1,'geostrophic':2,'combined':3}[getattr(a,'adt_mode','none')])
     if a.method=='cnn': return CNN(a.width)
     if a.method=='lstm': return LSTM(a.width)
     if a.method=='sequential': return DriftNet(hidden=a.width)
@@ -131,7 +153,7 @@ def summarize(df):
     return z
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); p.add_argument('--device',choices=['cpu','cuda','auto'],default='cpu'); p.add_argument('--log-every',type=int,default=20); p.add_argument('--batch-size',type=int); p.add_argument('--batches-per-system',type=int); p.add_argument('--scheduler',choices=['none','plateau'],default='none'); p.add_argument('--lr-factor',type=float,default=0.5); p.add_argument('--lr-patience',type=int,default=10); p.add_argument('--lr-threshold',type=float,default=1e-3); p.add_argument('--min-lr',type=float,default=1e-6); p.add_argument('--adt-mode',choices=['none','persistent','daily','geostrophic'],default='none'); p.add_argument('--adt-root',default='training/cache_aviso'); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--config',default='training/config_e05_oceanix_cpu.yaml'); p.add_argument('--method',choices=['cnn','lstm','sequential','oceanix','paper2025'],required=True); p.add_argument('--width',type=int,required=True); p.add_argument('--hidden',type=int,default=12); p.add_argument('--loss',choices=['mse','separation','liu','combined','paper2025','paper2025_normalized'],default='mse'); p.add_argument('--scale',type=float,default=25); p.add_argument('--weight',type=float,default=0.25); p.add_argument('--seed',type=int,default=42); p.add_argument('--output',required=True); p.add_argument('--checkpoint'); p.add_argument('--selection',choices=['mse','objective'],default='mse'); p.add_argument('--days',type=int,choices=[6,9],default=6); p.add_argument('--epochs',type=int); p.add_argument('--lr',type=float); p.add_argument('--device',choices=['cpu','cuda','auto'],default='cpu'); p.add_argument('--log-every',type=int,default=20); p.add_argument('--batch-size',type=int); p.add_argument('--batches-per-system',type=int); p.add_argument('--scheduler',choices=['none','plateau'],default='none'); p.add_argument('--lr-factor',type=float,default=0.5); p.add_argument('--lr-patience',type=int,default=10); p.add_argument('--lr-threshold',type=float,default=1e-3); p.add_argument('--min-lr',type=float,default=1e-6); p.add_argument('--adt-mode',choices=['none','persistent','daily','geostrophic','combined'],default='none'); p.add_argument('--adt-root',default='training/cache_aviso'); p.add_argument('--geo-root',default='training/cache_geostrophic'); a=p.parse_args()
     if a.adt_mode!='none' and (a.method!='paper2025' or a.days!=6): p.error('ADT requires paper2025 and six days')
     if not (0<a.lr_factor<1 and a.lr_patience>=0 and 0<=a.lr_threshold<1 and a.min_lr>=0): p.error('Invalid scheduler parameters')
     if any(v is not None and v<=0 for v in (a.log_every,a.batch_size,a.batches_per_system)): p.error('batch and logging options must be positive')
@@ -155,10 +177,20 @@ def main():
         if adt_mean.size!=channels or adt_std.size!=channels: raise ValueError('Wrong satellite normalization channels')
         adt_mean,adt_std=adt_mean.reshape(1,channels,1,1),adt_std.reshape(1,channels,1,1)
         if not np.isfinite([adt_mean,adt_std]).all() or np.any(adt_std<=0): raise ValueError('Invalid ADT normalization')
-        ds={(s,k):ADTSamples(idx[(idx.system==s)&(idx.split==k)],mean,std,a.adt_root,s,a.adt_mode,adt_mean,adt_std) for s in cfg['caches'] for k in ('train','val','test')}
+        if a.adt_mode=='combined':
+            with np.load(Path(a.geo_root)/'normalization.npz') as f:
+                geo_mean,geo_std=np.asarray(f['mean']),np.asarray(f['std'])
+            if geo_mean.size!=2 or geo_std.size!=2: raise ValueError('Wrong geostrophic normalization channels')
+            geo_mean,geo_std=geo_mean.reshape(1,2,1,1),geo_std.reshape(1,2,1,1)
+            if not np.isfinite([geo_mean,geo_std]).all() or np.any(geo_std<=0): raise ValueError('Invalid geostrophic normalization')
+            ds={(s,k):CombinedSatelliteSamples(idx[(idx.system==s)&(idx.split==k)],mean,std,a.adt_root,a.geo_root,s,adt_mean,adt_std,geo_mean,geo_std) for s in cfg['caches'] for k in ('train','val','test')}
+            print('Geostrophic mean',geo_mean,'std',geo_std,flush=True)
+        else:
+            ds={(s,k):ADTSamples(idx[(idx.system==s)&(idx.split==k)],mean,std,a.adt_root,s,a.adt_mode,adt_mean,adt_std) for s in cfg['caches'] for k in ('train','val','test')}
         print('ADT mode',a.adt_mode,'mean',adt_mean,'std',adt_std,flush=True)
     out=Path(a.output); out.mkdir(parents=True,exist_ok=False); (out/'args.json').write_text(json.dumps(vars(a),indent=2)); idx.to_csv(out/'index.csv',index=False)
     if a.adt_mode!='none': np.savez(out/'adt_normalization.npz',mean=adt_mean,std=adt_std)
+    if a.adt_mode=='combined': np.savez(out/'geo_normalization.npz',mean=geo_mean,std=geo_std)
     net=make_model(a).to(device); print('parameters',sum(x.numel() for x in net.parameters()),flush=True)
     if a.checkpoint: net.load_state_dict(torch.load(a.checkpoint,map_location='cpu',weights_only=True))
     else:
