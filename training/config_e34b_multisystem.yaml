@@ -1,0 +1,19 @@
+caches:
+  GLO12: training/cache_annual_cpu
+  GLONET: training/cache_glonet_annual
+  GLOW: training/cache_glow_annual
+  GLO36: training/cache_glo36_annual
+  GLOBCURRENT: training/cache_globcurrent_annual
+training:
+  baseline_pretrained: training/normalization_e34b
+  baseline_hidden: 8
+  output: training/runs/e34b
+  seed: 42
+  features: 64
+  recurrent_hidden: 64
+  recurrent_kernel: 3
+  batch_size: 4
+  batches_per_system: 1098
+  threads: 4
+  epochs: 100
+  lr: 0.0005
